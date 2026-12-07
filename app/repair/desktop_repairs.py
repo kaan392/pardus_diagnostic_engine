@@ -145,17 +145,26 @@ def diagnose_desktop_environment():
     )
 
 
+_RESTART_GNOME_SHELL = (
+    'if [ "$XDG_SESSION_TYPE" = "x11" ]; then '
+    '(setsid gnome-shell --replace >/dev/null 2>&1 &); '
+    'echo "GNOME Shell yeniden başlatıldı."; '
+    'else echo "Wayland oturumunda gnome-shell --replace desteklenmez; '
+    'oturumu kapatıp yeniden açın."; exit 1; fi'
+)
+
+
 def restart_desktop_panel():
     return _action(
-        "GNOME masaüstü panelini yeniden başlatmayı dener.",
-        "gnome-shell --replace >/dev/null 2>&1 &"
+        "GNOME masaüstü panelini yeniden başlatmayı dener (yalnızca X11 oturumunda).",
+        _RESTART_GNOME_SHELL
     )
 
 
 def restart_window_manager():
     return _action(
-        "GNOME Shell/Mutter bileşenini yeniden başlatmayı dener.",
-        "gnome-shell --replace >/dev/null 2>&1 &"
+        "GNOME Shell/Mutter bileşenini yeniden başlatmayı dener (yalnızca X11 oturumunda).",
+        _RESTART_GNOME_SHELL
     )
 
 
@@ -180,9 +189,13 @@ def diagnose_desktop_extension():
 
 
 def disable_desktop_extension():
-    return _action(
-        "GNOME Shell eklentilerini devre dışı bırakmayı dener.",
-        "gnome-extensions disable --all"
+    return _info(
+        "Etkin GNOME eklentilerini listeler. Sorunlu eklenti belirlendikten sonra "
+        "'gnome-extensions disable <UUID>' ile elle devre dışı bırakılabilir.",
+        [
+            "gnome-extensions list --enabled",
+            "journalctl --user -b --no-pager | grep -Ei 'extension' | tail -n 20"
+        ]
     )
 
 
@@ -221,7 +234,7 @@ def diagnose_screen_lock():
     return _info(
         "Ekran kilitleme bileşenlerinin durumunu inceler.",
         [
-            "loginctl lock-sessions",
+            "loginctl list-sessions",
             "journalctl --user -b --no-pager | grep -Ei 'lock|screensaver'"
         ]
     )

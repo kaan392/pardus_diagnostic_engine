@@ -98,13 +98,6 @@
     "solution": "diagnose_network_interface"
   },
   {
-    "id": "network_015",
-    "pattern": "Link is Down",
-    "problem": "network_link_down",
-    "severity": "high",
-    "solution": "diagnose_network_interface"
-  },
-  {
     "id": "network_016",
     "pattern": "NIC link is down",
     "problem": "network_nic_link_down",

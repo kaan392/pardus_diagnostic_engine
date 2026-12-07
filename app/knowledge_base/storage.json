@@ -252,13 +252,6 @@
     "solution": "diagnose_btrfs"
   },
   {
-    "id": "storage_037",
-    "pattern": "filesystem check failed",
-    "problem": "filesystem_check_failed_again",
-    "severity": "high",
-    "solution": "run_filesystem_check"
-  },
-  {
     "id": "storage_038",
     "pattern": "filesystem repair recommended",
     "problem": "filesystem_repair_recommended",
@@ -320,13 +313,6 @@
     "problem": "smart_health_warning",
     "severity": "high",
     "solution": "check_smart_health"
-  },
-  {
-    "id": "storage_047",
-    "pattern": "disk quota exceeded",
-    "problem": "disk_quota_exceeded_again",
-    "severity": "medium",
-    "solution": "check_disk_quota"
   },
   {
     "id": "storage_048",

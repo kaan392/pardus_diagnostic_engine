@@ -16,31 +16,42 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QListWidget,
     QListWidgetItem,
+    QTabWidget,
 )
 
 from app.gui.workers import DiagnosticWorker, BulkRepairWorker
 from app.collectors.system import collect_system_info
 from app.collectors.hardware import collect_hardware_info
 from app.analyzers.issue_details import build_issue_details
+from app.core.pipeline import collect_actionable
+from app.repair.executor import reboot_system
+
+PLACEHOLDER_TEXT = "Sorun seçin; detay açıklama burada görünecek."
+MAX_OUTPUT_IN_DETAIL = 1200
 
 
 class AppWindow(QMainWindow):
-    @staticmethod
-    def normalize_severity(severity, category, action, has_automatic_fix):
-        value = (severity or "low").upper()
-        os_related = (category or "").lower() in {"kernel", "systemd", "storage", "permissions", "desktop", "graphics", "network", "packages"}
+    _SEVERITY_MAP = {
+        "critical": "CRITICAL",
+        "high": "HIGH",
+        "medium": "MEDIUM",
+    }
 
-        if value == "CRITICAL":
-            return "CRITICAL" if os_related else "HIGH"
-        if value == "HIGH":
-            return "HIGH" if os_related else "MEDIUM"
-        if value == "MEDIUM":
-            return "MEDIUM" if os_related else "INFO"
-        return "INFO"
+    @staticmethod
+    def normalize_severity(severity):
+        return AppWindow._SEVERITY_MAP.get((severity or "low").lower(), "INFO")
 
     @staticmethod
     def build_issue_summary(detail):
         return detail.get("explanation", "Sorun açıklaması mevcut değil.")
+
+    @staticmethod
+    def severity_icon(severity):
+        if severity in ("CRITICAL", "HIGH"):
+            return "🔴"
+        if severity == "MEDIUM":
+            return "🟡"
+        return "🔵"
 
     def __init__(self):
         super().__init__()
@@ -52,7 +63,11 @@ class AppWindow(QMainWindow):
         self.diagnostic_worker = None
         self.diagnostic_results = []
         self.knowledge_items = []
-        self.issue_details = []
+
+        self.pending_actions = []
+        self.pending_reboot = False
+        self._rescan_after_repair = False
+        self._last_summary_text = ""
 
         self.repair_thread = None
         self.repair_worker = None
@@ -65,6 +80,10 @@ class AppWindow(QMainWindow):
         self.system_timer = QTimer(self)
         self.system_timer.timeout.connect(self.update_system_info_only)
         self.system_timer.start(2000)
+
+    # ------------------------------------------------------------------
+    # Arayüz
+    # ------------------------------------------------------------------
 
     def build_ui(self):
         root = QWidget()
@@ -94,7 +113,8 @@ class AppWindow(QMainWindow):
         self.bulk_repair_btn.clicked.connect(self.start_bulk_repair)
         self.bulk_repair_btn.setStyleSheet(
             "QPushButton { background: #44c78b; color: #0b1b14; border: none; padding: 10px 18px; border-radius: 8px; font-weight: bold; } "
-            "QPushButton:hover { background: #39b77f; }"
+            "QPushButton:hover { background: #39b77f; } "
+            "QPushButton:disabled { background: #2b3a34; color: #6b7a73; }"
         )
         header.addWidget(self.bulk_repair_btn)
 
@@ -122,6 +142,10 @@ class AppWindow(QMainWindow):
 
         bottom = QHBoxLayout()
 
+        list_style = (
+            "QListWidget { background: #171d2a; color: #dfe7ff; border: 1px solid #38415d; border-radius: 8px; }"
+        )
+
         self.results_box = QTextEdit()
         self.results_box.setReadOnly(True)
         self.results_box.setStyleSheet(
@@ -129,15 +153,22 @@ class AppWindow(QMainWindow):
         )
         self.results_box.setMinimumHeight(250)
 
+        # Tarama sonuçları ve bilgi tabanı artık AYRI listeler (ayrı sekmeler);
+        # arama kutusu yalnızca bilgi tabanını filtreler.
+        self.issue_list = QListWidget()
+        self.issue_list.setStyleSheet(list_style)
+
         self.knowledge_box = QListWidget()
-        self.knowledge_box.setStyleSheet(
-            "QListWidget { background: #171d2a; color: #dfe7ff; border: 1px solid #38415d; border-radius: 8px; }"
-        )
-        self.knowledge_box.setMinimumWidth(320)
+        self.knowledge_box.setStyleSheet(list_style)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.issue_list, "Tarama Sonuçları")
+        self.tabs.addTab(self.knowledge_box, "Bilgi Tabanı")
+        self.tabs.setMinimumWidth(320)
 
         self.detail_box = QTextEdit()
         self.detail_box.setReadOnly(True)
-        self.detail_box.setPlaceholderText("Sorun seçin; detay açıklama burada görünecek.")
+        self.detail_box.setPlaceholderText(PLACEHOLDER_TEXT)
         self.detail_box.setStyleSheet(
             "QTextEdit { background: #171d2a; color: #dfe7ff; border: 1px solid #38415d; border-radius: 8px; }"
         )
@@ -147,13 +178,14 @@ class AppWindow(QMainWindow):
         issue_layout = QVBoxLayout(issue_panel)
         issue_layout.setContentsMargins(0, 0, 0, 0)
         issue_layout.setSpacing(8)
-        issue_layout.addWidget(self.knowledge_box)
+        issue_layout.addWidget(self.tabs)
         issue_layout.addWidget(self.detail_box)
 
         bottom.addWidget(self.results_box, 2)
         bottom.addWidget(issue_panel, 1)
         layout.addLayout(bottom)
 
+        self.issue_list.itemClicked.connect(self.show_issue_detail)
         self.knowledge_box.itemClicked.connect(self.show_issue_detail)
 
         self.search = QLineEdit()
@@ -165,45 +197,59 @@ class AppWindow(QMainWindow):
             "QMainWindow, QWidget { background: #111827; color: #dfe7ff; }"
             "QLabel { color: #dfe7ff; }"
             "QPushButton { border-radius: 8px; }"
+            "QTabBar::tab { background: #1f2430; color: #dfe7ff; padding: 6px 12px; }"
+            "QTabBar::tab:selected { background: #7c9cff; color: white; }"
+        )
+
+    # ------------------------------------------------------------------
+    # Sistem özeti
+    # ------------------------------------------------------------------
+
+    def build_summary_text(self):
+        system = collect_system_info()
+        hardware = collect_hardware_info()
+        return (
+            f"İşletim Sistemi: {system.get('os', '-')}\n"
+            f"Kernel: {system.get('kernel', '-')}\n"
+            f"Mimari: {system.get('architecture', '-')}\n"
+            f"CPU: {hardware.get('cpu_usage_percent', '-')}% | RAM: {hardware.get('ram_used_percent', '-')}% | Disk: {hardware.get('disk_used_percent', '-')}%"
         )
 
     def refresh_summary(self):
         try:
-            system = collect_system_info()
-            hardware = collect_hardware_info()
-            text = (
-                f"İşletim Sistemi: {system.get('os', '-')}\n"
-                f"Kernel: {system.get('kernel', '-')}\n"
-                f"Mimari: {system.get('architecture', '-')}\n"
-                f"CPU: {hardware.get('cpu_usage_percent', '-')}% | RAM: {hardware.get('ram_used_percent', '-')}% | Disk: {hardware.get('disk_used_percent', '-')}%"
-            )
-            self.summary.setPlainText(text)
+            text = self.build_summary_text()
         except Exception as exc:
-            self.summary.setPlainText(f"Sistem bilgileri alınamadı: {exc}")
+            text = f"Sistem bilgileri alınamadı: {exc}"
+
+        self._last_summary_text = text
+        self.summary.setPlainText(text)
 
     def update_system_info_only(self):
-        """Sadece sistem bilgilerini güncelle - hafif operasyon"""
+        """Sadece sistem bilgilerini güncelle - hafif ve bloklamayan işlem"""
         try:
-            system = collect_system_info()
-            hardware = collect_hardware_info()
-            text = (
-                f"İşletim Sistemi: {system.get('os', '-')}\n"
-                f"Kernel: {system.get('kernel', '-')}\n"
-                f"Mimari: {system.get('architecture', '-')}\n"
-                f"CPU: {hardware.get('cpu_usage_percent', '-')}% | RAM: {hardware.get('ram_used_percent', '-')}% | Disk: {hardware.get('disk_used_percent', '-')}%"
-            )
-            self.summary.setPlainText(text)
+            text = self.build_summary_text()
         except Exception:
-            pass
+            return
+
+        # Aynı metni tekrar yazmak seçimi/kaydırmayı sıfırlıyordu
+        if text != self._last_summary_text:
+            self._last_summary_text = text
+            self.summary.setPlainText(text)
+
+    # ------------------------------------------------------------------
+    # Tarama
+    # ------------------------------------------------------------------
 
     def start_diagnostic(self):
-        if self.diagnostic_thread:
+        if self.diagnostic_thread or self.repair_thread:
             return
 
         self.scan_btn.setEnabled(False)
+        self.bulk_repair_btn.setEnabled(False)
         self.progress.setValue(0)
         self.log.clear()
         self.results_box.clear()
+        self.issue_list.clear()
         self.log.append("Sistem taraması başlatılıyor...")
 
         self.diagnostic_thread = QThread()
@@ -227,14 +273,16 @@ class AppWindow(QMainWindow):
 
     def diagnostic_finished(self, data):
         self.diagnostic_results = data.get("results", [])
-        self.bulk_repair_btn.setEnabled(
-            any(
-                result.get("repair")
-                and result.get("repair", {}).get("success")
-                and result.get("rule", {}).get("action") != "ignore"
-                for result in self.diagnostic_results
-            )
+
+        # Yalnızca gerçekten çalıştırılabilir komutu olan çözümler (veya
+        # yeniden başlatma gerektirenler) "Tümünü Onar"ı etkinleştirir.
+        self.pending_actions, self.pending_reboot = collect_actionable(
+            self.diagnostic_results
         )
+        self.bulk_repair_btn.setEnabled(
+            bool(self.pending_actions) or self.pending_reboot
+        )
+
         self.render_results()
 
     def diagnostic_thread_done(self):
@@ -242,75 +290,102 @@ class AppWindow(QMainWindow):
         self.diagnostic_worker = None
         self.scan_btn.setEnabled(True)
 
+    # ------------------------------------------------------------------
+    # Sonuçların gösterimi
+    # ------------------------------------------------------------------
+
+    def build_result_detail(self, result):
+        group = result.get("group", {})
+        analysis = result.get("analysis", {})
+        root = result.get("root_cause", {})
+        rule = result.get("rule", {})
+        repair = result.get("repair")
+
+        category = analysis.get("category", "unknown")
+        problem = analysis.get("problem", "unknown")
+        severity = self.normalize_severity(analysis.get("severity", "low"))
+        confidence = int(float(analysis.get("confidence", 0)) * 100)
+        action = rule.get("action", "manual_review")
+
+        info = build_issue_details(
+            category.lower(),
+            problem,
+            analysis.get("message", ""),
+            action,
+        )
+
+        detail = {
+            "category": category.upper(),
+            "problem": problem,
+            "severity": severity,
+            "confidence": confidence,
+            "count": group.get("count", 1),
+            "explanation": info["explanation"],
+            "action": info["action"],
+            "root_explanation": root.get("explanation", ""),
+            "reason": rule.get("reason", ""),
+            "diagnostic_output": result.get("diagnostic_output", []),
+        }
+
+        if repair is not None:
+            if repair.get("success"):
+                solution = repair.get("solution", {})
+                detail["repair_description"] = solution.get("description", "")
+                detail["command"] = solution.get("command")
+                detail["commands"] = solution.get("commands", [])
+                detail["manual_steps"] = solution.get("manual_steps", [])
+                detail["requires_reboot"] = solution.get("requires_reboot", False)
+            else:
+                detail["repair_error"] = repair.get("error", "")
+
+        return detail
+
     def render_results(self):
+        self.issue_list.clear()
+
         if not self.diagnostic_results:
             self.results_box.setPlainText("Sorun bulunamadı.")
-            self.knowledge_box.clear()
-            self.detail_box.setPlainText("Sorun seçin; detay açıklama burada görünecek.")
+            self.detail_box.setPlainText(PLACEHOLDER_TEXT)
             return
 
-        self.knowledge_box.clear()
-        self.issue_details = []
         lines = []
 
         for result in self.diagnostic_results:
-            analysis = result.get("analysis", {})
-            root = result.get("root_cause", {})
-            rule = result.get("rule", {})
-            repair = result.get("repair")
+            detail = self.build_result_detail(result)
+            icon = self.severity_icon(detail["severity"])
 
-            category = analysis.get("category", "unknown").upper()
-            problem = analysis.get("problem", "unknown")
-            raw_severity = (analysis.get("severity", "low") or "low").upper()
-            category = analysis.get("category", "unknown")
-            has_fix = bool(repair and repair.get("success") and rule.get("action") not in {"ignore", "manual_review", "review_required", "diagnose_service", "no_action"})
-            severity = self.normalize_severity(raw_severity, category, rule.get("action", "manual_review"), has_fix)
-            confidence = int(float(analysis.get("confidence", 0)) * 100)
-            explanation = root.get("explanation", "")
-            action = rule.get("action", "manual_review")
-            issue_details = build_issue_details(
-                category.lower(),
-                problem,
-                analysis.get("message", ""),
-                action,
+            lines.append(f"{icon} [{detail['category']}] {detail['problem']}")
+            lines.append(
+                f"   Seviye: {detail['severity']} | Güven: {detail['confidence']}%"
+                f" | Tekrar: {detail['count']}"
             )
-
-            if severity == "HIGH":
-                color = "🔴"
-            elif severity == "MEDIUM":
-                color = "🟡"
-            else:
-                color = "🔵"
-
-            lines.append(f"{color} [{category}] {problem}")
-            lines.append(f"   Seviye: {severity} | Güven: {confidence}%")
             lines.append("")
 
-            detail = {
-                "category": category,
-                "problem": problem,
-                "severity": severity,
-                "confidence": confidence,
-                "explanation": issue_details["explanation"],
-                "action": issue_details["action"],
-            }
-            self.issue_details.append(detail)
-
-            item = QListWidgetItem(f"{color} {problem}  |  {severity}")
+            item = QListWidgetItem(f"{icon} {detail['problem']}  |  {detail['severity']}")
             item.setData(Qt.UserRole, detail)
-            self.knowledge_box.addItem(item)
+            self.issue_list.addItem(item)
 
         self.results_box.setPlainText("\n".join(lines))
 
-        if self.knowledge_box.count() > 0:
-            self.knowledge_box.setCurrentRow(0)
-            self.show_issue_detail(self.knowledge_box.currentItem())
-        else:
-            self.detail_box.setPlainText("Sorun seçin; detay açıklama burada görünecek.")
+        self.tabs.setCurrentWidget(self.issue_list)
+        self.issue_list.setCurrentRow(0)
+        self.show_issue_detail(self.issue_list.currentItem())
+
+    @staticmethod
+    def format_output(entries):
+        blocks = []
+
+        for entry in entries:
+            text = entry.get("output", "")
+            if len(text) > MAX_OUTPUT_IN_DETAIL:
+                text = text[:MAX_OUTPUT_IN_DETAIL] + "\n... (kısaltıldı)"
+            blocks.append(f"$ {entry.get('command', '')}\n{text}")
+
+        return "\n\n".join(blocks)
 
     def show_issue_detail(self, item):
         if item is None:
-            self.detail_box.setPlainText("Sorun seçin; detay açıklama burada görünecek.")
+            self.detail_box.setPlainText(PLACEHOLDER_TEXT)
             return
 
         detail = item.data(Qt.UserRole)
@@ -318,15 +393,49 @@ class AppWindow(QMainWindow):
             self.detail_box.setPlainText("Detay bilgisi yok.")
             return
 
-        summary = self.build_issue_summary(detail)
-        text = (
-            f"[ {detail.get('category', 'UNKNOWN')} ] {detail.get('problem', 'Bilinmeyen sorun')}\n\n"
-            f"Seviye: {detail.get('severity', 'LOW')}\n"
-            f"Güven: {detail.get('confidence', 0)}%\n\n"
-            f"Açıklama:\n{summary}\n\n"
-            f"Önerilen eylem: {detail.get('action', 'Manuel kontrol önerilir.')}"
-        )
-        self.detail_box.setPlainText(text)
+        parts = [
+            f"[ {detail.get('category', 'UNKNOWN')} ] {detail.get('problem', 'Bilinmeyen sorun')}",
+            "",
+            f"Seviye: {detail.get('severity', 'LOW')}",
+        ]
+
+        # Bilgi tabanı kayıtlarında güven skoru yoktur
+        if detail.get("confidence") is not None:
+            parts.append(f"Güven: {detail['confidence']}%")
+
+        parts += [
+            "",
+            f"Açıklama:\n{self.build_issue_summary(detail)}",
+            "",
+            f"Önerilen eylem: {detail.get('action', 'Manuel kontrol önerilir.')}",
+        ]
+
+        if detail.get("reason"):
+            parts += ["", f"Gerekçe: {detail['reason']}"]
+
+        if detail.get("repair_description"):
+            parts += ["", f"Çözüm: {detail['repair_description']}"]
+
+        if detail.get("command"):
+            parts += ["", f"Komut (onay gerekir):\n$ {detail['command']}"]
+
+        if detail.get("requires_reboot"):
+            parts += ["", "Bu çözüm sistemin yeniden başlatılmasını gerektirir."]
+
+        for step in detail.get("manual_steps", []):
+            parts.append(f"• Elle yapılacak: {step}")
+
+        if detail.get("repair_error"):
+            parts += ["", f"Onarım bilgisi: {detail['repair_error']}"]
+
+        if detail.get("diagnostic_output"):
+            parts += ["", "Tanı çıktısı:", self.format_output(detail["diagnostic_output"])]
+
+        self.detail_box.setPlainText("\n".join(parts))
+
+    # ------------------------------------------------------------------
+    # Bilgi tabanı
+    # ------------------------------------------------------------------
 
     def load_knowledge(self):
         base = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "knowledge_base"))
@@ -347,7 +456,7 @@ class AppWindow(QMainWindow):
                         entry = dict(item)
                         entry["category"] = filename[:-5]
                         self.knowledge_items.append(entry)
-            except Exception:
+            except (OSError, json.JSONDecodeError):
                 pass
 
         self.filter_knowledge("")
@@ -356,37 +465,49 @@ class AppWindow(QMainWindow):
         text = text.lower().strip()
         self.knowledge_box.clear()
 
-        for item in self.knowledge_items:
-            searchable = " ".join(str(v) for v in item.values()).lower()
+        # Arama yapılırken bilgi tabanı sekmesini göster
+        if text:
+            self.tabs.setCurrentWidget(self.knowledge_box)
+
+        for entry in self.knowledge_items:
+            searchable = " ".join(str(v) for v in entry.values()).lower()
             if text and text not in searchable:
                 continue
-            label = item.get("problem", "Bilinmeyen problem")
-            self.knowledge_box.addItem(QListWidgetItem(f"{label} [{item.get('category', '-')}]"))
+
+            category = entry.get("category", "-")
+            problem = entry.get("problem", "Bilinmeyen problem")
+
+            info = build_issue_details(
+                category,
+                problem,
+                entry.get("pattern", ""),
+                entry.get("solution", "manual_review"),
+            )
+
+            detail = {
+                "category": category.upper(),
+                "problem": problem,
+                "severity": self.normalize_severity(entry.get("severity")),
+                "explanation": info["explanation"],
+                "action": info["action"],
+            }
+
+            item = QListWidgetItem(f"{problem} [{category}]")
+            item.setData(Qt.UserRole, detail)
+            self.knowledge_box.addItem(item)
+
+    # ------------------------------------------------------------------
+    # Onarım
+    # ------------------------------------------------------------------
 
     def start_bulk_repair(self):
-        # Çözebilinecek tüm sorunları topla (ignore değil)
-        repairs = []
-        reboot_needed = False
+        if self.repair_thread or self.diagnostic_thread:
+            return
 
-        for result in self.diagnostic_results:
-            rule = result.get("rule", {})
-            action = rule.get("action", "")
+        actions = list(self.pending_actions)
+        reboot_needed = self.pending_reboot
 
-            # ignore olmayan ve bir eylem olan sorunları al
-            if action and action != "ignore":
-                repair = result.get("repair")
-                
-                # Eğer repair varsa ve başarılı şekilde oluşturulduysa ekle
-                if repair and repair.get("success"):
-                    solution = repair.get("solution", {})
-                    if solution.get("command"):
-                        repairs.append(repair)
-                
-                # Reboot gerekli sorunları işaretle
-                if action == "reboot_and_reconfigure_virtualbox":
-                    reboot_needed = True
-
-        if not repairs and not reboot_needed:
+        if not actions and not reboot_needed:
             QMessageBox.information(
                 self,
                 "Onarım",
@@ -394,31 +515,39 @@ class AppWindow(QMainWindow):
             )
             return
 
-        # Bildiri oluştur
-        msg = f"Bulduğum sorunlar:\n"
+        msg = "Bulduğum sorunlar:\n"
         if reboot_needed:
-            msg += "• Sistem yeniden başlatılması gerekiyor\n"
-        if repairs:
-            msg += f"• {len(repairs)} otomatik onarım uygulanacak\n"
-        msg += "\nDevam etmek istiyor musunuz?"
+            msg += "• Sistemin yeniden başlatılması gerekiyor\n"
+        if actions:
+            msg += f"• {len(actions)} onarım komutu çalıştırılacak\n"
+        msg += "\nAşağıdaki 'Ayrıntılar' bölümünde çalıştırılacak komutları görebilirsiniz.\n"
+        msg += "Devam etmek istiyor musunuz?"
 
-        answer = QMessageBox.question(
-            self,
-            "Çözüm Önerileri",
-            msg,
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Çözüm Önerileri")
+        box.setText(msg)
 
-        if answer != QMessageBox.Yes:
+        if actions:
+            box.setDetailedText(
+                "\n\n".join(
+                    f"• {a['description']}\n    $ {a['command']}" for a in actions
+                )
+            )
+
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        box.setDefaultButton(QMessageBox.No)
+
+        if box.exec_() != QMessageBox.Yes:
             return
 
-        # Onarımları background thread'de çalıştır
-        if hasattr(self, 'repair_thread') and self.repair_thread:
+        if not actions:
+            # Yalnızca yeniden başlatma gerekiyor; çalıştırılacak komut yok
+            self.offer_reboot()
             return
 
         self.repair_thread = QThread()
-        self.repair_worker = BulkRepairWorker(repairs, reboot_needed)
+        self.repair_worker = BulkRepairWorker(actions, reboot_needed)
         self.repair_worker.moveToThread(self.repair_thread)
 
         self.repair_thread.started.connect(self.repair_worker.run)
@@ -432,6 +561,7 @@ class AppWindow(QMainWindow):
 
         self.scan_btn.setEnabled(False)
         self.bulk_repair_btn.setEnabled(False)
+        self._rescan_after_repair = True
         self.repair_thread.start()
 
     def repair_progress_update(self, value, message):
@@ -439,28 +569,99 @@ class AppWindow(QMainWindow):
         self.log.append(f"[{value:03d}%] {message}")
 
     def bulk_repair_finished(self, data):
-        if data.get("success"):
-            QMessageBox.information(
-                self,
-                "Tamamlandı",
-                f"Başarılı: {data.get('successful', 0)}, Başarısız: {data.get('failed', 0)}"
+        results = data.get("results", [])
+
+        for entry in results:
+            first_line = (entry.get("output") or "").strip().splitlines()
+            summary = first_line[0][:120] if first_line else ""
+            mark = "✓" if entry.get("returncode") == 0 else "✗"
+            self.log.append(f"{mark} {entry.get('command', '')[:80]}  {summary}")
+
+        successful = data.get("successful", 0)
+        failed = data.get("failed", 0)
+
+        # Çıkış kodu 0 = komut hatasız bitti; sorunun çözüldüğünü doğrulamak için
+        # onarımdan sonra otomatik yeniden tarama yapılır.
+        text = (
+            f"Başarılı: {successful}, Başarısız: {failed}\n\n"
+            "Sorunun çözülüp çözülmediğini doğrulamak için sistem yeniden taranacak."
+        )
+
+        if failed:
+            failures = "\n\n".join(
+                f"$ {e['command'][:100]}\n{(e.get('output') or '')[:300]}"
+                for e in results
+                if e.get("returncode") != 0
             )
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("Onarım Tamamlandı (hatalarla)")
+            box.setText(text)
+            box.setDetailedText(failures)
+            box.exec_()
+        else:
+            QMessageBox.information(self, "Tamamlandı", text)
+
+        if data.get("reboot_needed") and not failed:
+            self.offer_reboot()
+
+    def offer_reboot(self):
+        answer = QMessageBox.question(
+            self,
+            "Yeniden Başlatma",
+            "Değişikliklerin geçerli olması için sistemin yeniden başlatılması gerekiyor.\n\n"
+            "Şimdi yeniden başlatılsın mı? (Açık işlerinizi kaydedin.)",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+
+        if answer != QMessageBox.Yes:
+            return
+
+        if reboot_system():
+            self._rescan_after_repair = False
+            self.log.append("Sistem yeniden başlatılıyor...")
         else:
             QMessageBox.warning(
                 self,
-                "Hata",
-                data.get("message", "Onarım işlemi başarısız oldu.")
+                "Yeniden Başlatma",
+                "Yeniden başlatma başlatılamadı. Lütfen sistemi elle yeniden başlatın.",
             )
 
     def repair_thread_done(self):
         self.repair_thread = None
         self.repair_worker = None
         self.scan_btn.setEnabled(True)
-        self.bulk_repair_btn.setEnabled(True)
+
+        # Aynı onarımların tekrar çalıştırılmaması için eski sonuçları temizle;
+        # yeni tarama güncel durumu gösterecek.
+        self.pending_actions = []
+        self.pending_reboot = False
+        self.bulk_repair_btn.setEnabled(False)
+
+        if self._rescan_after_repair:
+            self._rescan_after_repair = False
+            QTimer.singleShot(500, self.start_diagnostic)
 
     def worker_error(self, message):
         self.log.append(f"[HATA] {message}")
         QMessageBox.warning(self, "Hata", message)
+
+    def closeEvent(self, event):
+        if self.repair_thread:
+            QMessageBox.information(
+                self,
+                "Onarım sürüyor",
+                "Onarım işlemi devam ediyor. Bitmeden pencere kapatılamaz."
+            )
+            event.ignore()
+            return
+
+        if self.diagnostic_thread:
+            self.diagnostic_thread.quit()
+            self.diagnostic_thread.wait(3000)
+
+        event.accept()
 
 
 if __name__ == "__main__":

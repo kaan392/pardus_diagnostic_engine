@@ -1,6 +1,3 @@
-
-import subprocess
-
 def _diagnostic(description, commands):
     return {
         "description": description,
@@ -194,11 +191,13 @@ def diagnose_opengl():
 
 
 def install_gpu_firmware():
-    return {
-        "description": "GPU firmware paketlerinin durumu kontrol edilir.",
-        "command": "dmesg | grep -Ei 'firmware|gpu'",
-        "requires_confirmation": False
-    }
+    return _diagnostic(
+        "GPU firmware yükleme hataları incelenir (otomatik kurulum yapılmaz).",
+        [
+            "dmesg | grep -Ei 'firmware|gpu'",
+            "ls /lib/firmware"
+        ]
+    )
 
 
 def diagnose_display_driver():

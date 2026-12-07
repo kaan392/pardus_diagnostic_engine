@@ -1,48 +1,101 @@
 import json
+import re
+from functools import lru_cache
 from pathlib import Path
 
 
 KNOWLEDGE_BASE = Path(__file__).parent.parent / "knowledge_base"
 
+# Aynı uzunlukta iki pattern eşleştiğinde hangi kategorinin kazanacağı.
+# (glob sırası işletim sistemine bağlı olduğu için sabit bir öncelik gerekir.)
+CATEGORY_PRIORITY = [
+    "desktop",
+    "storage",
+    "kernel",
+    "graphics",
+    "network",
+    "packages",
+    "permissions",
+    "systemd",
+]
 
-def load_rules():
+
+def _priority(category):
+    if category in CATEGORY_PRIORITY:
+        return CATEGORY_PRIORITY.index(category)
+    return len(CATEGORY_PRIORITY)
+
+
+@lru_cache(maxsize=1)
+def _load_rules_cached():
     rules = []
 
-    for file in KNOWLEDGE_BASE.glob("*.json"):
+    files = sorted(
+        KNOWLEDGE_BASE.glob("*.json"),
+        key=lambda path: (_priority(path.stem), path.stem),
+    )
+
+    for file in files:
         try:
             with open(file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-
-            for rule in data:
-                rule["category"] = file.stem
-                rules.append(rule)
-
         except (json.JSONDecodeError, OSError):
             continue
 
-    return rules
+        for rule in data:
+            pattern = (rule.get("pattern") or "").lower()
+            if not pattern:
+                continue
+
+            # Çok kısa tek kelimelik pattern'ler ("oops") kelime sınırı ister;
+            # aksi halde başka kelimelerin içinde de eşleşir.
+            if pattern.isalnum() and len(pattern) <= 6:
+                matcher = re.compile(r"\b" + re.escape(pattern) + r"\b")
+            else:
+                matcher = None
+
+            rules.append({
+                "category": file.stem,
+                "pattern": pattern,
+                "matcher": matcher,
+                "rule": rule,
+            })
+
+    return tuple(rules)
+
+
+def load_rules():
+    """Bilgi tabanı kurallarını döndürür (kategori eklenmiş kopyalar)."""
+    return [
+        {**item["rule"], "category": item["category"]}
+        for item in _load_rules_cached()
+    ]
+
+
+def clear_cache():
+    """Bilgi tabanı dosyaları değiştiğinde (ör. testlerde) önbelleği temizler."""
+    _load_rules_cached.cache_clear()
 
 
 def classify_log(log):
-    message = log.get("message", "").lower()
+    message = (log.get("message") or "").lower()
 
-    best_match = None
+    best_item = None
     best_score = 0
 
-    for rule in load_rules():
-        pattern = rule.get("pattern", "").lower()
+    for item in _load_rules_cached():
+        pattern = item["pattern"]
 
-        if not pattern:
-            continue
+        if item["matcher"] is not None:
+            matched = item["matcher"].search(message) is not None
+        else:
+            matched = pattern in message
 
-        if pattern in message:
-            score = len(pattern)
+        if matched and len(pattern) > best_score:
+            best_score = len(pattern)
+            best_item = item
 
-            if score > best_score:
-                best_score = score
-                best_match = rule
-
-    if best_match is None:
+    if best_item is None:
         return {
             "category": "unknown",
             "problem": "unknown",
@@ -51,10 +104,12 @@ def classify_log(log):
             "confidence": 0.30
         }
 
+    rule = best_item["rule"]
+
     return {
-        "category": best_match["category"],
-        "problem": best_match["problem"],
-        "severity": best_match["severity"],
-        "solution": best_match["solution"],
+        "category": best_item["category"],
+        "problem": rule["problem"],
+        "severity": rule["severity"],
+        "solution": rule["solution"],
         "confidence": min(0.95, 0.50 + (best_score / 100))
     }

@@ -22,13 +22,19 @@ def install_kernel_headers():
 
 
 def reboot_and_reconfigure_virtualbox():
-    return _info(
-        "Yeni kernel aktif hale gelmeden VirtualBox Guest Additions düzgün çalışmaz. Önce sistem yeniden başlatılır, sonra VirtualBox Guest Additions tekrar kurulmalıdır.",
+    result = _info(
+        "Yeni kernel aktif hale gelmeden VirtualBox Guest Additions düzgün çalışmaz. Önce sistem yeniden başlatılmalı, sonra VirtualBox Guest Additions tekrar kurulmalıdır.",
         [
-            "sudo reboot",
-            "sudo /sbin/rcvboxadd setup"
+            "uname -r",
+            "ls /lib/modules"
         ]
     )
+    result["requires_reboot"] = True
+    result["manual_steps"] = [
+        "Sistemi yeniden başlatın.",
+        "Yeniden başlattıktan sonra çalıştırın: sudo /sbin/rcvboxadd setup"
+    ]
+    return result
 
 
 def diagnose_kernel_module():
@@ -42,9 +48,12 @@ def diagnose_kernel_module():
 
 
 def install_kernel_module():
-    return _action(
-        "Eksik kernel modülünün belirlenmesi gerekiyor.",
-        "modinfo \"${MODULE}\""
+    return _info(
+        "Eksik kernel modülünü belirlemeye yardımcı olur (otomatik kurulum yapılmaz).",
+        [
+            "lsmod",
+            "modinfo \"${MODULE}\""
+        ]
     )
 
 

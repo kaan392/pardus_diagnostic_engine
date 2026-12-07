@@ -315,13 +315,6 @@
     "solution": "fix_broken_dependencies"
   },
   {
-    "id": "packages_046",
-    "pattern": "held broken packages",
-    "problem": "held_broken_packages_detected",
-    "severity": "high",
-    "solution": "diagnose_apt"
-  },
-  {
     "id": "packages_047",
     "pattern": "package installation aborted",
     "problem": "package_install_aborted",
@@ -334,13 +327,6 @@
     "problem": "package_update_failed",
     "severity": "medium",
     "solution": "diagnose_apt"
-  },
-  {
-    "id": "packages_049",
-    "pattern": "package is not installed",
-    "problem": "package_not_installed_again",
-    "severity": "medium",
-    "solution": "install_required_package"
   },
   {
     "id": "packages_050",

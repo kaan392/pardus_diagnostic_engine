@@ -413,13 +413,6 @@
     "solution": "diagnose_kernel_panic"
   },
   {
-    "id": "kernel_060",
-    "pattern": "module verification failed",
-    "problem": "kernel_module_verification_failed_again",
-    "severity": "high",
-    "solution": "check_module_signature"
-  },
-  {
     "id": "kernel_061",
     "pattern": "unexpected kernel taint flag",
     "problem": "kernel_unexpected_taint_flag",

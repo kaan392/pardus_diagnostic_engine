@@ -43,7 +43,7 @@ def diagnose_dpkg():
         "dpkg hata durumunu ve yarım kalmış paketleri inceler.",
         [
             "dpkg --audit",
-            "dpkg --configure -a --no-act"
+            "apt-get check"
         ]
     )
 
@@ -69,8 +69,9 @@ def diagnose_package_download():
     return _info(
         "Paket indirme hatalarını ve ağ bağlantısını inceler.",
         [
-            "apt-get update",
-            "resolvectl status"
+            "resolvectl status",
+            "ls -l /var/lib/apt/lists/partial",
+            "apt-cache policy | head -n 40"
         ]
     )
 
@@ -89,7 +90,7 @@ def diagnose_package_dns():
 def refresh_package_lists():
     return _action(
         "APT paket listelerini temizleyip yeniden oluşturur.",
-        "sudo rm -rf /var/lib/apt/lists/* && sudo apt update"
+        "sudo sh -c 'B=/var/lib/apt/lists.backup; rm -rf \"$B\"; cp -a /var/lib/apt/lists \"$B\" && rm -rf /var/lib/apt/lists/* && if apt-get update; then rm -rf \"$B\"; else echo \"apt update başarısız; eski listeler geri yükleniyor\"; rm -rf /var/lib/apt/lists/*; cp -a \"$B\"/. /var/lib/apt/lists/; exit 1; fi'"
     )
 
 
@@ -97,7 +98,7 @@ def check_repository_signature():
     return _info(
         "APT depo imza doğrulama durumunu inceler.",
         [
-            "apt-get update",
+            "ls -l /etc/apt/trusted.gpg.d/ /usr/share/keyrings/ 2>/dev/null",
             "apt-key list 2>/dev/null || true"
         ]
     )
@@ -105,10 +106,10 @@ def check_repository_signature():
 
 def repair_repository_key():
     return _info(
-        "Eksik depo GPG anahtarının belirlenmesine yardımcı olur.",
+        "Eksik depo GPG anahtarının belirlenmesine yardımcı olur (anahtar otomatik eklenmez).",
         [
-            "apt-get update",
-            "apt-key list 2>/dev/null || true"
+            "grep -Rh 'signed-by' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null",
+            "ls /etc/apt/trusted.gpg.d/ /usr/share/keyrings/ 2>/dev/null"
         ]
     )
 
@@ -117,8 +118,8 @@ def diagnose_repository_gpg():
     return _info(
         "APT GPG ve depo imza hatalarını inceler.",
         [
-            "apt-get update",
-            "apt-cache policy"
+            "ls -l /etc/apt/trusted.gpg.d/ /usr/share/keyrings/ 2>/dev/null",
+            "apt-cache policy | head -n 40"
         ]
     )
 
@@ -135,7 +136,7 @@ def repair_repository_sources():
         "APT depo kaynaklarının yapılandırmasını kontrol eder.",
         [
             "grep -Rhv '^#' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null",
-            "apt-get update"
+            "apt-cache policy | head -n 40"
         ]
     )
 
@@ -155,7 +156,7 @@ def check_package_removal():
         "Paket kaldırma işlemlerinin durumunu kontrol eder.",
         [
             "dpkg --audit",
-            "apt list --installed 2>/dev/null"
+            "apt-get -s autoremove | tail -n 20"
         ]
     )
 
@@ -173,14 +174,14 @@ def diagnose_apt():
 def reinstall_package():
     return _action(
         "Eksik veya bozuk paket dosyalarının yeniden kurulmasını sağlar.",
-        "sudo sh -c 'PKG=\"${PACKAGE}\"; if apt-cache policy \"$PKG\" >/dev/null 2>&1; then apt-get install -y --reinstall \"$PKG\"; else echo \"Paket bulunamadı: $PKG\"; exit 1; fi'"
+        "sudo sh -c 'PKG=\"${PACKAGE}\"; if apt-cache policy \"$PKG\" 2>/dev/null | grep -Eq \"Candidate: [^(]\"; then apt-get install -y --reinstall \"$PKG\"; else echo \"Paket bulunamadı: $PKG\"; exit 1; fi'"
     )
 
 
 def install_required_package():
     return _action(
         "Gerekli paketin kurulmasını sağlar.",
-        "sudo sh -c 'PKG=\"${PACKAGE}\"; if apt-cache policy \"$PKG\" >/dev/null 2>&1; then apt-get install -y \"$PKG\"; else echo \"Paket bulunamadı: $PKG\"; exit 1; fi'"
+        "sudo sh -c 'PKG=\"${PACKAGE}\"; if apt-cache policy \"$PKG\" 2>/dev/null | grep -Eq \"Candidate: [^(]\"; then apt-get install -y \"$PKG\"; else echo \"Paket bulunamadı: $PKG\"; exit 1; fi'"
     )
 
 
@@ -189,6 +190,6 @@ def check_package_configuration():
         "Paket yapılandırma durumunu kontrol eder.",
         [
             "dpkg --audit",
-            "dpkg -l"
+            "dpkg -l | grep -v '^ii' | head -n 40"
         ]
     )

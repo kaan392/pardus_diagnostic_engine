@@ -41,7 +41,7 @@ def diagnose_connection_refused():
         "Bağlantının reddedilmesine neden olabilecek servis ve port durumunu inceler.",
         [
             "ss -tuln",
-            "systemctl --failed"
+            "systemctl --failed --no-pager"
         ]
     )
 
@@ -90,7 +90,7 @@ def diagnose_dhcp():
 def renew_dhcp_lease():
     return _action(
         "DHCP kiralamasını yenilemeyi dener.",
-        "sudo dhclient -r && sudo dhclient"
+        "sudo sh -c 'if command -v dhclient >/dev/null 2>&1; then dhclient -r && dhclient; else systemctl restart NetworkManager; fi'"
     )
 
 

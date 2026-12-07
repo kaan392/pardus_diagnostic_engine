@@ -51,14 +51,17 @@ _TERM_NAMES = {
 
 @lru_cache(maxsize=1)
 def _scenario_by_problem():
+    # Anahtarlar: (kategori, problem) ve yedek olarak yalnızca problem adı
     scenarios = {}
-    for path in KNOWLEDGE_BASE.glob("*.json"):
+    for path in sorted(KNOWLEDGE_BASE.glob("*.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
         for item in data:
-            scenarios[item.get("problem")] = (path.stem, item)
+            # Aynı problem adı birden çok kategoride olabilir; (kategori, problem) anahtarı
+            scenarios.setdefault((path.stem, item.get("problem")), item)
+            scenarios.setdefault(item.get("problem"), item)
     return scenarios
 
 
@@ -88,7 +91,8 @@ def _action_text(category, solution):
 
 
 def build_issue_details(category, problem, message, solution):
-    scenario = _scenario_by_problem().get(problem, (category, {}))[1]
+    scenarios = _scenario_by_problem()
+    scenario = scenarios.get((category, problem)) or scenarios.get(problem) or {}
     pattern = scenario.get("pattern") or message or problem
     label = _humanize_problem(problem)
     area = _CATEGORY_NAMES.get(category, "sistem")

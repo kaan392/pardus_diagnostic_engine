@@ -301,13 +301,6 @@
     "solution": "diagnose_service"
   },
   {
-    "id": "systemd_044",
-    "pattern": "start operation timed out",
-    "problem": "service_start_timeout_again",
-    "severity": "high",
-    "solution": "diagnose_service_timeout"
-  },
-  {
     "id": "systemd_045",
     "pattern": "socket activation failed",
     "problem": "socket_activation_failed",
@@ -411,13 +404,6 @@
     "problem": "device_wait_timeout_again",
     "severity": "high",
     "solution": "diagnose_device_timeout"
-  },
-  {
-    "id": "systemd_060",
-    "pattern": "unit not found",
-    "problem": "systemd_unit_not_found",
-    "severity": "medium",
-    "solution": "check_service_unit"
   },
   {
     "id": "systemd_061",

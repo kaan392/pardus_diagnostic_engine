@@ -224,13 +224,6 @@
     "solution": "check_directory_permissions"
   },
   {
-    "id": "permissions_033",
-    "pattern": "sudoers syntax error",
-    "problem": "sudoers_syntax_error_again",
-    "severity": "high",
-    "solution": "repair_sudoers"
-  },
-  {
     "id": "permissions_034",
     "pattern": "user not in sudoers",
     "problem": "user_not_in_sudoers_again",
@@ -294,13 +287,6 @@
     "solution": "check_file_ownership"
   },
   {
-    "id": "permissions_043",
-    "pattern": "ACL operation failed",
-    "problem": "acl_operation_failed_again",
-    "severity": "high",
-    "solution": "diagnose_acl"
-  },
-  {
     "id": "permissions_044",
     "pattern": "setfacl denied",
     "problem": "setfacl_denied",
@@ -327,13 +313,6 @@
     "problem": "apparmor_profile_denied",
     "severity": "high",
     "solution": "diagnose_apparmor"
-  },
-  {
-    "id": "permissions_048",
-    "pattern": "capability denied",
-    "problem": "capability_denied",
-    "severity": "high",
-    "solution": "diagnose_linux_capabilities"
   },
   {
     "id": "permissions_049",

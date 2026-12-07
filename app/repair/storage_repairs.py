@@ -20,7 +20,7 @@ def check_disk_usage():
         [
             "df -h",
             "df -i",
-            "du -xhd1 / 2>/dev/null | sort -h"
+            "du -xh --max-depth=1 / 2>/dev/null | sort -rh | head -n 15"
         ]
     )
 
@@ -81,9 +81,12 @@ def diagnose_btrfs():
 
 
 def run_filesystem_check():
-    return _action(
-        "Dosya sistemi kontrolünün çalıştırılması için uygun cihazın belirlenmesini ister.",
-        "lsblk -f"
+    return _info(
+        "Dosya sistemi kontrolü için uygun bölümü belirlemeye yardımcı olur. fsck otomatik çalıştırılmaz; bağlı olmayan bölümde elle çalıştırın.",
+        [
+            "lsblk -f",
+            "findmnt"
+        ]
     )
 
 
@@ -99,9 +102,12 @@ def diagnose_filesystem_check():
 
 
 def run_filesystem_repair():
-    return _action(
-        "Dosya sistemi onarımı için uygun bölümün belirlenmesini sağlar.",
-        "lsblk -f"
+    return _info(
+        "Dosya sistemi onarımı için uygun bölümü belirlemeye yardımcı olur. Onarım otomatik uygulanmaz; veri kaybı riski nedeniyle elle ve yedek aldıktan sonra yapılmalıdır.",
+        [
+            "lsblk -f",
+            "findmnt"
+        ]
     )
 
 

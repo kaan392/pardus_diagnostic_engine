@@ -12,6 +12,8 @@ def find_root_cause(analysis, diagnostics=None):
         diagnostics.get("logs") or ""
     ).lower()
 
+    error_code = diagnostics.get("error_code")
+
     # Kernel header eksikliği
     if (
         unit == "vboxadd.service"
@@ -34,8 +36,11 @@ def find_root_cause(analysis, diagnostics=None):
             "category": "kernel"
         }
 
-    # Servis bulunamadı
-    if "could not be found" in diagnostic_error:
+    # Servis bulunamadı (systemctl status çıkış kodu 4 = unit yok)
+    if (
+        diagnostics.get("returncode") == 4
+        or "could not be found" in diagnostic_error
+    ):
         return {
             "cause": "service_not_found",
             "explanation": "İlgili systemd unit'i sistemde bulunamadı.",
@@ -44,7 +49,7 @@ def find_root_cause(analysis, diagnostics=None):
         }
 
     # Geçici scope
-    if "geçici scope" in diagnostic_error:
+    if error_code == "temporary_scope" or "geçici scope" in diagnostic_error:
         return {
             "cause": "temporary_scope",
             "explanation": "Bu scope geçici olarak oluşturulduğu için artık mevcut değil.",
@@ -61,23 +66,9 @@ def find_root_cause(analysis, diagnostics=None):
             "category": "graphics"
         }
 
-    # Analiz zaten problemi bulduysa
+    # Analiz zaten problemi bulduysa: kategori ve çözüm bilgi tabanındaki
+    # (kategori, çözüm) çiftiyle birlikte kalır; burada değiştirilmez.
     if problem != "unknown":
-        category = analysis.get("category", "unknown")
-
-        # Problem adına göre doğru kategori
-        if problem.startswith("kernel_") or problem in {
-            "missing_kernel_headers",
-            "firmware_load_failed"
-        }:
-            category = "kernel"
-
-        elif problem.startswith("vmwgfx_") or problem.startswith("gpu_"):
-            category = "graphics"
-
-        elif problem.startswith("storage_"):
-            category = "storage"
-
         return {
             "cause": problem,
             "explanation": analysis.get(
@@ -85,7 +76,7 @@ def find_root_cause(analysis, diagnostics=None):
                 "Kök neden analiz sonucundan belirlendi."
             ),
             "confidence": analysis.get("confidence", 0.50),
-            "category": category
+            "category": analysis.get("category", "unknown")
         }
 
     return {

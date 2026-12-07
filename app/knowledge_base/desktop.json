@@ -329,13 +329,6 @@
     "solution": "diagnose_user_directory"
   },
   {
-    "id": "desktop_048",
-    "pattern": "screen lock failed",
-    "problem": "screen_lock_failed",
-    "severity": "medium",
-    "solution": "diagnose_screen_lock"
-  },
-  {
     "id": "desktop_049",
     "pattern": "suspend operation failed",
     "problem": "desktop_suspend_failed_again",

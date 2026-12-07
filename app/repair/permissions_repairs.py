@@ -48,14 +48,16 @@ def check_sudo_permissions():
 def install_sudo():
     return _action(
         "sudo paketini kurar.",
-        "su -c 'apt install sudo'"
+        "sudo apt-get install -y sudo"
     )
 
 
 def repair_sudoers():
-    return _action(
-        "Sudoers yapılandırmasını güvenli biçimde düzenlemek için visudo açar.",
-        "sudo visudo"
+    return _info(
+        "Sudoers sözdizimini denetler. Düzeltme için terminalde 'sudo visudo' ile elle düzenleyin.",
+        [
+            "sudo visudo -c"
+        ]
     )
 
 
@@ -125,7 +127,7 @@ def diagnose_acl():
         "ACL izinlerini kontrol eder.",
         [
             "getfacl \"${PATH}\"",
-            "setfacl --test \"${PATH}\""
+            "ls -ld \"${PATH}\""
         ]
     )
 

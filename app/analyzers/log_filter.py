@@ -2,8 +2,9 @@ import re
 
 
 def normalize_message(message):
+    # Önce 0x... onaltılık değerler, sonra düz sayılar
+    message = re.sub(r"\b0x[0-9a-fA-F]+\b", "<HEX>", message)
     message = re.sub(r"\d+", "<N>", message)
-    message = re.sub(r"x[0-9a-fA-F]+", "<HEX>", message)
     return message.strip()
 
 
