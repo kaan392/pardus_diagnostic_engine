@@ -1,12 +1,15 @@
+import html
 import json
 import os
 import time
 
 from PyQt5.QtCore import Qt, QThread, QTimer
+from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QApplication,
     QMainWindow,
     QWidget,
+    QFrame,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
@@ -18,6 +21,7 @@ from PyQt5.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QTabWidget,
+    QSplitter,
 )
 
 from app.gui.workers import DiagnosticWorker, BulkRepairWorker
@@ -27,8 +31,119 @@ from app.analyzers.issue_details import build_issue_details
 from app.core.pipeline import collect_actionable
 from app.repair.executor import reboot_system
 
-PLACEHOLDER_TEXT = "Sorun seçin; detay açıklama burada görünecek."
 MAX_OUTPUT_IN_DETAIL = 1200
+
+# ----------------------------------------------------------------------
+# Tema
+# ----------------------------------------------------------------------
+
+BG = "#0f1523"
+PANEL = "#171e2e"
+PANEL_ALT = "#1c2438"
+BORDER = "#2a3450"
+TEXT = "#e4eaff"
+MUTED = "#8b97b8"
+ACCENT = "#7c9cff"
+GREEN = "#44c78b"
+AMBER = "#ffc857"
+RED = "#ff6b6b"
+
+SEVERITY_COLORS = {
+    "CRITICAL": RED,
+    "HIGH": RED,
+    "MEDIUM": AMBER,
+    "INFO": ACCENT,
+}
+
+EMPTY_DETAIL_HTML = (
+    f"<div style='color:{MUTED}; margin-top:24px;' align='center'>"
+    "<h3 style='color:" + TEXT + ";'>Henüz bir sorun seçilmedi</h3>"
+    "<p>Soldaki listeden bir kayıt seçin; açıklama, önerilen eylem ve<br>"
+    "tanı çıktısı burada görünecek.</p></div>"
+)
+
+APP_STYLE = f"""
+QMainWindow, QWidget#root {{ background: {BG}; }}
+QWidget {{ color: {TEXT}; font-size: 13px; }}
+QLabel {{ background: transparent; }}
+QToolTip {{ background: {PANEL_ALT}; color: {TEXT}; border: 1px solid {BORDER}; padding: 4px; }}
+
+QMessageBox, QDialog {{ background: {PANEL}; }}
+QMessageBox QLabel {{ color: {TEXT}; background: transparent; }}
+QMessageBox QPushButton, QDialog QPushButton {{
+    background: {PANEL_ALT}; color: {TEXT}; border: 1px solid {BORDER};
+    min-width: 84px; padding: 7px 16px; font-weight: bold;
+}}
+QMessageBox QPushButton:hover, QDialog QPushButton:hover {{ background: #26335a; border-color: {ACCENT}; }}
+QMessageBox QPushButton:default {{ background: {ACCENT}; color: #0c1226; border-color: {ACCENT}; }}
+QMessageBox QPushButton:default:hover {{ background: #9bb4ff; }}
+
+QFrame#card {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 10px; }}
+
+QPushButton {{
+    border: none; border-radius: 8px; padding: 9px 18px; font-weight: bold;
+}}
+QPushButton#primary {{ background: {ACCENT}; color: #0c1226; }}
+QPushButton#primary:hover {{ background: #9bb4ff; }}
+QPushButton#primary:disabled {{ background: #2a3350; color: #6a76a0; }}
+QPushButton#success {{ background: {GREEN}; color: #0b1b14; }}
+QPushButton#success:hover {{ background: #5fd9a2; }}
+QPushButton#success:disabled {{ background: #22302b; color: #5e7068; }}
+QPushButton#ghost {{
+    background: transparent; color: {MUTED}; font-weight: normal; padding: 4px 8px;
+}}
+QPushButton#ghost:hover {{ color: {TEXT}; }}
+
+QTextEdit, QLineEdit {{
+    background: {PANEL}; border: 1px solid {BORDER}; border-radius: 10px; padding: 6px;
+    selection-background-color: {ACCENT}; selection-color: #0c1226;
+}}
+QLineEdit:focus {{ border: 1px solid {ACCENT}; }}
+QTextEdit#log {{ background: #0b111c; color: #8ae7a2; font-family: monospace; font-size: 12px; }}
+
+QListWidget {{
+    background: {PANEL}; border: 1px solid {BORDER}; border-radius: 10px; outline: none; padding: 4px;
+}}
+QListWidget::item {{ padding: 9px 8px; border-radius: 6px; margin: 1px 0; }}
+QListWidget::item:hover {{ background: {PANEL_ALT}; }}
+QListWidget::item:selected {{ background: #26335a; color: #ffffff; }}
+
+QTabWidget::pane {{ border: none; top: -1px; }}
+QTabWidget::tab-bar {{ left: 2px; }}
+QTabBar::tab {{
+    background: transparent; color: {MUTED}; padding: 8px 16px; margin-right: 4px;
+    border-bottom: 2px solid transparent; font-weight: bold;
+}}
+QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {ACCENT}; }}
+QTabBar::tab:hover {{ color: {TEXT}; }}
+
+QSplitter::handle {{ background: transparent; width: 10px; }}
+
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: {BORDER}; border-radius: 4px; min-height: 28px; }}
+QScrollBar::handle:vertical:hover {{ background: #3b4870; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+"""
+
+
+def bar_style(color, height=6):
+    return (
+        f"QProgressBar {{ background: #232c44; border: none; border-radius: {height // 2}px; }}"
+        f"QProgressBar::chunk {{ background: {color}; border-radius: {height // 2}px; }}"
+    )
+
+
+def level_color(percent):
+    if percent >= 85:
+        return RED
+    if percent >= 60:
+        return AMBER
+    return GREEN
+
+
+def esc(value):
+    return html.escape(str(value if value is not None else ""))
 
 
 class AppWindow(QMainWindow):
@@ -57,8 +172,8 @@ class AppWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Pardus Diagnostic Engine")
-        self.resize(1000, 700)
-        self.setMinimumSize(800, 500)
+        self.resize(1120, 760)
+        self.setMinimumSize(920, 620)
 
         self.diagnostic_thread = None
         self.diagnostic_worker = None
@@ -70,7 +185,8 @@ class AppWindow(QMainWindow):
         self._rescan_after_repair = False
         self._scan_since = None
         self._repair_finished_at = None
-        self._last_summary_text = ""
+        self._last_stats = None
+        self._bar_colors = {}
 
         self.repair_thread = None
         self.repair_worker = None
@@ -88,156 +204,244 @@ class AppWindow(QMainWindow):
     # Arayüz
     # ------------------------------------------------------------------
 
+    def make_stat_card(self, title):
+        card = QFrame()
+        card.setObjectName("card")
+
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(16, 12, 16, 14)
+        layout.setSpacing(4)
+
+        caption = QLabel(title)
+        caption.setStyleSheet(f"color: {MUTED}; font-size: 11px; font-weight: bold;")
+
+        value = QLabel("-")
+        value.setStyleSheet("font-size: 24px; font-weight: bold;")
+
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setTextVisible(False)
+        bar.setFixedHeight(6)
+        bar.setStyleSheet(bar_style(GREEN))
+
+        layout.addWidget(caption)
+        layout.addWidget(value)
+        layout.addWidget(bar)
+
+        return card, value, bar
+
     def build_ui(self):
         root = QWidget()
+        root.setObjectName("root")
         self.setCentralWidget(root)
+        self.setStyleSheet(APP_STYLE)
 
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
+        layout.setContentsMargins(24, 20, 24, 16)
+        layout.setSpacing(14)
 
+        # ---- Başlık + butonlar
         header = QHBoxLayout()
+        header.setSpacing(10)
+
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
 
         self.title = QLabel("Pardus Diagnostic Engine")
-        self.title.setStyleSheet("font-size: 22px; font-weight: bold; color: #dfe7ff;")
-        header.addWidget(self.title)
+        self.title.setStyleSheet("font-size: 22px; font-weight: bold;")
+        self.subtitle = QLabel("")
+        self.subtitle.setStyleSheet(f"color: {MUTED}; font-size: 12px;")
+
+        titles.addWidget(self.title)
+        titles.addWidget(self.subtitle)
+        header.addLayout(titles)
         header.addStretch()
 
         self.scan_btn = QPushButton("Sistemi Tara")
-        self.scan_btn.setStyleSheet(
-            "QPushButton { background: #7c9cff; color: white; border: none; padding: 10px 18px; border-radius: 8px; font-weight: bold; } "
-            "QPushButton:hover { background: #5d7df0; }"
-        )
+        self.scan_btn.setObjectName("primary")
+        self.scan_btn.setCursor(Qt.PointingHandCursor)
         self.scan_btn.clicked.connect(self.start_diagnostic)
         header.addWidget(self.scan_btn)
 
         self.bulk_repair_btn = QPushButton("Tümünü Onar")
+        self.bulk_repair_btn.setObjectName("success")
+        self.bulk_repair_btn.setCursor(Qt.PointingHandCursor)
         self.bulk_repair_btn.setEnabled(False)
         self.bulk_repair_btn.clicked.connect(self.start_bulk_repair)
-        self.bulk_repair_btn.setStyleSheet(
-            "QPushButton { background: #44c78b; color: #0b1b14; border: none; padding: 10px 18px; border-radius: 8px; font-weight: bold; } "
-            "QPushButton:hover { background: #39b77f; } "
-            "QPushButton:disabled { background: #2b3a34; color: #6b7a73; }"
-        )
         header.addWidget(self.bulk_repair_btn)
 
         layout.addLayout(header)
 
-        self.summary = QTextEdit()
-        self.summary.setReadOnly(True)
-        self.summary.setMaximumHeight(140)
-        self.summary.setStyleSheet(
-            "QTextEdit { background: #1f2430; color: #dfe7ff; border: 1px solid #3c445c; border-radius: 8px; }"
-        )
-        layout.addWidget(self.summary)
+        # ---- CPU / RAM / Disk kartları
+        stats = QHBoxLayout()
+        stats.setSpacing(12)
 
+        cpu_card, self.cpu_value, self.cpu_bar = self.make_stat_card("İŞLEMCİ")
+        ram_card, self.ram_value, self.ram_bar = self.make_stat_card("BELLEK")
+        disk_card, self.disk_value, self.disk_bar = self.make_stat_card("DİSK")
+
+        for card in (cpu_card, ram_card, disk_card):
+            stats.addWidget(card, 1)
+
+        layout.addLayout(stats)
+
+        # ---- İlerleme (ince çubuk + durum satırı + günlük anahtarı)
         self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
         self.progress.setValue(0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+        self.progress.setStyleSheet(bar_style(ACCENT))
         layout.addWidget(self.progress)
 
+        status_row = QHBoxLayout()
+        self.status_label = QLabel("Hazır. Taramayı başlatmak için 'Sistemi Tara'ya basın.")
+        self.status_label.setStyleSheet(f"color: {MUTED};")
+        status_row.addWidget(self.status_label, 1)
+
+        self.log_toggle = QPushButton("Günlüğü göster ▸")
+        self.log_toggle.setObjectName("ghost")
+        self.log_toggle.setCursor(Qt.PointingHandCursor)
+        self.log_toggle.clicked.connect(self.toggle_log)
+        status_row.addWidget(self.log_toggle)
+
+        layout.addLayout(status_row)
+
         self.log = QTextEdit()
+        self.log.setObjectName("log")
         self.log.setReadOnly(True)
-        self.log.setMinimumHeight(180)
-        self.log.setStyleSheet(
-            "QTextEdit { background: #101722; color: #8ae7a2; border: 1px solid #2e3749; border-radius: 8px; }"
-        )
+        self.log.setFixedHeight(130)
+        self.log.setVisible(False)
         layout.addWidget(self.log)
 
-        bottom = QHBoxLayout()
-
-        list_style = (
-            "QListWidget { background: #171d2a; color: #dfe7ff; border: 1px solid #38415d; border-radius: 8px; }"
-        )
-
-        self.results_box = QTextEdit()
-        self.results_box.setReadOnly(True)
-        self.results_box.setStyleSheet(
-            "QTextEdit { background: #171d2a; color: #dfe7ff; border: 1px solid #38415d; border-radius: 8px; }"
-        )
-        self.results_box.setMinimumHeight(250)
-
-        # Tarama sonuçları ve bilgi tabanı artık AYRI listeler (ayrı sekmeler);
-        # arama kutusu yalnızca bilgi tabanını filtreler.
+        # ---- Ana alan: sol liste / sağ detay
         self.issue_list = QListWidget()
-        self.issue_list.setStyleSheet(list_style)
+        self.issue_list.setSpacing(1)
 
         self.knowledge_box = QListWidget()
-        self.knowledge_box.setStyleSheet(list_style)
-
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self.issue_list, "Tarama Sonuçları")
-        self.tabs.addTab(self.knowledge_box, "Bilgi Tabanı")
-        self.tabs.setMinimumWidth(320)
-
-        self.detail_box = QTextEdit()
-        self.detail_box.setReadOnly(True)
-        self.detail_box.setPlaceholderText(PLACEHOLDER_TEXT)
-        self.detail_box.setStyleSheet(
-            "QTextEdit { background: #171d2a; color: #dfe7ff; border: 1px solid #38415d; border-radius: 8px; }"
-        )
-        self.detail_box.setMinimumHeight(180)
-
-        issue_panel = QWidget()
-        issue_layout = QVBoxLayout(issue_panel)
-        issue_layout.setContentsMargins(0, 0, 0, 0)
-        issue_layout.setSpacing(8)
-        issue_layout.addWidget(self.tabs)
-        issue_layout.addWidget(self.detail_box)
-
-        bottom.addWidget(self.results_box, 2)
-        bottom.addWidget(issue_panel, 1)
-        layout.addLayout(bottom)
-
-        self.issue_list.itemClicked.connect(self.show_issue_detail)
-        self.knowledge_box.itemClicked.connect(self.show_issue_detail)
+        self.knowledge_box.setSpacing(1)
 
         self.search = QLineEdit()
         self.search.setPlaceholderText("Bilgi tabanında ara...")
+        self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.filter_knowledge)
-        layout.addWidget(self.search)
 
-        self.setStyleSheet(
-            "QMainWindow, QWidget { background: #111827; color: #dfe7ff; }"
-            "QLabel { color: #dfe7ff; }"
-            "QPushButton { border-radius: 8px; }"
-            "QTabBar::tab { background: #1f2430; color: #dfe7ff; padding: 6px 12px; }"
-            "QTabBar::tab:selected { background: #7c9cff; color: white; }"
+        # Tarama sonuçları sekmesi: özet satırı + liste
+        results_page = QWidget()
+        results_layout = QVBoxLayout(results_page)
+        results_layout.setContentsMargins(0, 10, 0, 0)
+        results_layout.setSpacing(8)
+
+        self.result_summary = QLabel("Henüz tarama yapılmadı.")
+        self.result_summary.setStyleSheet(f"color: {MUTED};")
+        results_layout.addWidget(self.result_summary)
+        results_layout.addWidget(self.issue_list, 1)
+
+        # Bilgi tabanı sekmesi: arama kutusu burada (sekmeye ait)
+        self.kb_page = QWidget()
+        kb_layout = QVBoxLayout(self.kb_page)
+        kb_layout.setContentsMargins(0, 10, 0, 0)
+        kb_layout.setSpacing(8)
+        kb_layout.addWidget(self.search)
+        kb_layout.addWidget(self.knowledge_box, 1)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(results_page, "Tarama Sonuçları")
+        self.tabs.addTab(self.kb_page, "Bilgi Tabanı")
+        self.tabs.setMinimumWidth(340)
+
+        self.detail_box = QTextEdit()
+        self.detail_box.setReadOnly(True)
+        # Paragraf boşluklarını daralt (bölümler arası boşluk fazla geniş görünüyordu)
+        self.detail_box.document().setDefaultStyleSheet(
+            "p { margin-top: 3px; margin-bottom: 3px; } "
+            "ul { margin-top: 2px; margin-bottom: 2px; }"
         )
+        self.detail_box.setHtml(EMPTY_DETAIL_HTML)
+        self.detail_box.setMinimumWidth(380)
+
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.addWidget(self.tabs)
+        self.splitter.addWidget(self.detail_box)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setStretchFactor(0, 4)
+        self.splitter.setStretchFactor(1, 6)
+        self.splitter.setSizes([420, 640])
+        layout.addWidget(self.splitter, 1)
+
+        self.issue_list.itemClicked.connect(self.show_issue_detail)
+        self.issue_list.currentItemChanged.connect(
+            lambda current, _previous: self.show_issue_detail(current)
+        )
+        self.knowledge_box.itemClicked.connect(self.show_issue_detail)
+        self.knowledge_box.currentItemChanged.connect(
+            lambda current, _previous: self.show_issue_detail(current)
+        )
+
+    def toggle_log(self):
+        visible = not self.log.isVisible()
+        self.log.setVisible(visible)
+        self.log_toggle.setText("Günlüğü gizle ▾" if visible else "Günlüğü göster ▸")
+
+    def set_status(self, message, color=None):
+        self.status_label.setText(message)
+        self.status_label.setStyleSheet(f"color: {color or MUTED};")
+
+    def set_progress_color(self, color):
+        self.progress.setStyleSheet(bar_style(color))
 
     # ------------------------------------------------------------------
     # Sistem özeti
     # ------------------------------------------------------------------
 
-    def build_summary_text(self):
+    def read_stats(self):
         system = collect_system_info()
         hardware = collect_hardware_info()
-        return (
-            f"İşletim Sistemi: {system.get('os', '-')}\n"
-            f"Kernel: {system.get('kernel', '-')}\n"
-            f"Mimari: {system.get('architecture', '-')}\n"
-            f"CPU: {hardware.get('cpu_usage_percent', '-')}% | RAM: {hardware.get('ram_used_percent', '-')}% | Disk: {hardware.get('disk_used_percent', '-')}%"
-        )
+        return {
+            "subtitle": (
+                f"{system.get('os', '-')} · Kernel {system.get('kernel', '-')}"
+                f" · {system.get('architecture', '-')}"
+            ),
+            "cpu": float(hardware.get("cpu_usage_percent", 0) or 0),
+            "ram": float(hardware.get("ram_used_percent", 0) or 0),
+            "disk": float(hardware.get("disk_used_percent", 0) or 0),
+        }
+
+    def _set_card(self, key, value_label, bar, percent):
+        value_label.setText(f"{percent:.0f}%")
+        bar.setValue(int(percent))
+
+        color = level_color(percent)
+        if self._bar_colors.get(key) != color:
+            self._bar_colors[key] = color
+            bar.setStyleSheet(bar_style(color))
 
     def refresh_summary(self):
         try:
-            text = self.build_summary_text()
+            stats = self.read_stats()
         except Exception as exc:
-            text = f"Sistem bilgileri alınamadı: {exc}"
+            self.subtitle.setText(f"Sistem bilgileri alınamadı: {exc}")
+            return
 
-        self._last_summary_text = text
-        self.summary.setPlainText(text)
+        self._last_stats = stats
+        self.subtitle.setText(stats["subtitle"])
+        self._set_card("cpu", self.cpu_value, self.cpu_bar, stats["cpu"])
+        self._set_card("ram", self.ram_value, self.ram_bar, stats["ram"])
+        self._set_card("disk", self.disk_value, self.disk_bar, stats["disk"])
 
     def update_system_info_only(self):
         """Sadece sistem bilgilerini güncelle - hafif ve bloklamayan işlem"""
         try:
-            text = self.build_summary_text()
+            stats = self.read_stats()
         except Exception:
             return
 
-        # Aynı metni tekrar yazmak seçimi/kaydırmayı sıfırlıyordu
-        if text != self._last_summary_text:
-            self._last_summary_text = text
-            self.summary.setPlainText(text)
+        if stats != self._last_stats:
+            self._last_stats = stats
+            self.subtitle.setText(stats["subtitle"])
+            self._set_card("cpu", self.cpu_value, self.cpu_bar, stats["cpu"])
+            self._set_card("ram", self.ram_value, self.ram_bar, stats["ram"])
+            self._set_card("disk", self.disk_value, self.disk_bar, stats["disk"])
 
     # ------------------------------------------------------------------
     # Tarama
@@ -248,11 +452,15 @@ class AppWindow(QMainWindow):
             return
 
         self.scan_btn.setEnabled(False)
+        self.scan_btn.setText("Taranıyor...")
         self.bulk_repair_btn.setEnabled(False)
         self.progress.setValue(0)
+        self.set_progress_color(ACCENT)
+        self.set_status("Sistem taraması başlatılıyor...")
         self.log.clear()
-        self.results_box.clear()
         self.issue_list.clear()
+        self.result_summary.setText("Taranıyor...")
+        self.detail_box.setHtml(EMPTY_DETAIL_HTML)
         self.log.append("Sistem taraması başlatılıyor...")
 
         # Onarım sonrası doğrulama taramasında yalnızca onarımdan SONRAKİ
@@ -280,6 +488,7 @@ class AppWindow(QMainWindow):
 
     def update_progress(self, value, message):
         self.progress.setValue(value)
+        self.set_status(f"%{value} · {message}")
         self.log.append(f"[{value:03d}%] {message}")
 
     def diagnostic_finished(self, data):
@@ -290,28 +499,41 @@ class AppWindow(QMainWindow):
         self.pending_actions, self.pending_reboot = collect_actionable(
             self.diagnostic_results
         )
+
         has_repair = bool(self.pending_actions) or self.pending_reboot
         self.bulk_repair_btn.setEnabled(has_repair)
 
         if has_repair:
             self.bulk_repair_btn.setToolTip("Bulunan sorunlar için otomatik onarım uygular.")
+            self.set_status(
+                f"Tarama tamamlandı · {len(self.diagnostic_results)} kayıt, "
+                "otomatik onarım uygulanabilir.", GREEN
+            )
         else:
             self.bulk_repair_btn.setToolTip(
                 "Otomatik onarım gerektiren sorun yok: bulunan kayıtlar "
                 "yalnızca bilgilendirme amaçlı veya el ile inceleme gerektiriyor."
             )
             if self.diagnostic_results:
+                self.set_status(
+                    "Tarama tamamlandı · otomatik onarım gerektiren sorun yok "
+                    "(kayıtlar bilgilendirme/inceleme amaçlı).", MUTED
+                )
                 self.log.append(
                     "Otomatik onarım gerektiren sorun bulunamadı; kayıtlar yalnızca "
                     "bilgilendirme/inceleme amaçlı. Ayrıntılar için bir sonuca tıklayın."
                 )
+            else:
+                self.set_status("Tarama tamamlandı · sorun bulunamadı.", GREEN)
 
+        self.set_progress_color(GREEN)
         self.render_results()
 
     def diagnostic_thread_done(self):
         self.diagnostic_thread = None
         self.diagnostic_worker = None
         self.scan_btn.setEnabled(True)
+        self.scan_btn.setText("Sistemi Tara")
 
     # ------------------------------------------------------------------
     # Sonuçların gösterimi
@@ -370,31 +592,40 @@ class AppWindow(QMainWindow):
         self.issue_list.clear()
 
         if not self.diagnostic_results:
-            self.results_box.setPlainText("Sorun bulunamadı.")
-            self.detail_box.setPlainText(PLACEHOLDER_TEXT)
+            self.result_summary.setText("Sorun bulunamadı ✓")
+            self.detail_box.setHtml(
+                f"<div align='center' style='margin-top:24px;'>"
+                f"<h3 style='color:{GREEN};'>Sorun bulunamadı ✓</h3>"
+                f"<p style='color:{MUTED};'>Bu taramada hata kaydı tespit edilmedi.</p></div>"
+            )
             return
 
-        lines = []
+        counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "INFO": 0}
 
         for result in self.diagnostic_results:
             detail = self.build_result_detail(result)
             icon = self.severity_icon(detail["severity"])
+            counts[detail["severity"]] += 1
 
             title = detail["problem"] + (f" ({detail['unit']})" if detail.get("unit") else "")
-            lines.append(f"{icon} [{detail['category']}] {title}")
-            lines.append(
-                f"   Seviye: {detail['severity']} | Güven: {detail['confidence']}%"
-                f" | Tekrar: {detail['count']}"
-            )
-            lines.append("")
 
-            item = QListWidgetItem(f"{icon} {title}  |  {detail['severity']}")
+            item = QListWidgetItem(f"{icon}  {title}")
+            item.setToolTip(f"{detail['category']} · {detail['severity']} · Güven %{detail['confidence']}")
+            item.setForeground(QColor(TEXT))
             item.setData(Qt.UserRole, detail)
             self.issue_list.addItem(item)
 
-        self.results_box.setPlainText("\n".join(lines))
+        high = counts["CRITICAL"] + counts["HIGH"]
+        parts = [f"{len(self.diagnostic_results)} kayıt"]
+        if high:
+            parts.append(f"{high} yüksek")
+        if counts["MEDIUM"]:
+            parts.append(f"{counts['MEDIUM']} orta")
+        if counts["INFO"]:
+            parts.append(f"{counts['INFO']} bilgi")
+        self.result_summary.setText(" · ".join(parts))
 
-        self.tabs.setCurrentWidget(self.issue_list)
+        self.tabs.setCurrentIndex(0)
         self.issue_list.setCurrentRow(0)
         self.show_issue_detail(self.issue_list.currentItem())
 
@@ -410,9 +641,86 @@ class AppWindow(QMainWindow):
 
         return "\n\n".join(blocks)
 
+    @staticmethod
+    def badge(text, color):
+        return (
+            f"<span style='background-color:{color}; color:#0c1226; font-weight:bold;'>"
+            f"&nbsp;{esc(text)}&nbsp;</span>"
+        )
+
+    def build_detail_html(self, detail):
+        color = SEVERITY_COLORS.get(detail.get("severity", "INFO"), ACCENT)
+
+        def section(title, body):
+            return (
+                f"<p style='margin-top:14px; margin-bottom:2px; color:{MUTED}; "
+                f"font-size:11px;'><b>{esc(title)}</b></p>{body}"
+            )
+
+        def code(text):
+            return (
+                f"<pre style='background-color:#0b111c; color:#8ae7a2; "
+                f"font-family:monospace; font-size:12px;'>{esc(text)}</pre>"
+            )
+
+        badges = [
+            self.badge(detail.get("severity", "LOW"), color),
+            self.badge(detail.get("category", "UNKNOWN"), "#3b4870"),
+        ]
+        meta = []
+        if detail.get("unit"):
+            meta.append(f"Unit: {esc(detail['unit'])}")
+        # Bilgi tabanı kayıtlarında güven skoru yoktur
+        if detail.get("confidence") is not None:
+            meta.append(f"Güven: %{esc(detail['confidence'])}")
+        if detail.get("count"):
+            meta.append(f"Tekrar: {esc(detail['count'])}")
+
+        parts = [
+            f"<h2 style='margin-bottom:4px;'>{esc(detail.get('problem', 'Bilinmeyen sorun'))}</h2>",
+            "<p>" + "&nbsp;".join(badges)
+            + (f"&nbsp;&nbsp;<span style='color:{MUTED};'>" + " · ".join(meta) + "</span>" if meta else "")
+            + "</p>",
+            section("Açıklama", f"<p>{esc(self.build_issue_summary(detail))}</p>"),
+            section("Önerilen eylem", f"<p>{esc(detail.get('action', 'Manuel kontrol önerilir.'))}</p>"),
+        ]
+
+        if detail.get("reason"):
+            parts.append(section("Gerekçe", f"<p>{esc(detail['reason'])}</p>"))
+
+        solution = []
+        if detail.get("repair_description"):
+            solution.append(f"<p>{esc(detail['repair_description'])}</p>")
+        if detail.get("command"):
+            solution.append(
+                f"<p style='color:{AMBER};'>Bu komut sistemde değişiklik yapar; çalıştırmadan önce onayınız istenir.</p>"
+                + code("$ " + detail["command"])
+            )
+        if detail.get("requires_reboot"):
+            solution.append(f"<p style='color:{AMBER};'>Bu çözüm sistemin yeniden başlatılmasını gerektirir.</p>")
+        if detail.get("manual_steps"):
+            steps = "".join(f"<li>{esc(step)}</li>" for step in detail["manual_steps"])
+            solution.append(f"<p>Elle yapılacaklar:</p><ul>{steps}</ul>")
+        if solution:
+            parts.append(section("Çözüm", "".join(solution)))
+
+        if detail.get("repair_error"):
+            parts.append(section("Onarım bilgisi", f"<p>{esc(detail['repair_error'])}</p>"))
+
+        if detail.get("diagnostic_output"):
+            blocks = []
+            for entry in detail["diagnostic_output"]:
+                text = entry.get("output", "")
+                if len(text) > MAX_OUTPUT_IN_DETAIL:
+                    text = text[:MAX_OUTPUT_IN_DETAIL] + "\n... (kısaltıldı)"
+                blocks.append(code(f"$ {entry.get('command', '')}\n{text}"))
+            parts.append(section("Tanı çıktısı", "".join(blocks)))
+
+        return "".join(parts)
+
     def show_issue_detail(self, item):
         if item is None:
-            self.detail_box.setPlainText(PLACEHOLDER_TEXT)
+            self.detail_box.setHtml(EMPTY_DETAIL_HTML)
             return
 
         detail = item.data(Qt.UserRole)
@@ -420,48 +728,7 @@ class AppWindow(QMainWindow):
             self.detail_box.setPlainText("Detay bilgisi yok.")
             return
 
-        parts = [
-            f"[ {detail.get('category', 'UNKNOWN')} ] {detail.get('problem', 'Bilinmeyen sorun')}",
-            "",
-            f"Seviye: {detail.get('severity', 'LOW')}",
-        ]
-
-        if detail.get("unit"):
-            parts.append(f"Unit: {detail['unit']}")
-
-        # Bilgi tabanı kayıtlarında güven skoru yoktur
-        if detail.get("confidence") is not None:
-            parts.append(f"Güven: {detail['confidence']}%")
-
-        parts += [
-            "",
-            f"Açıklama:\n{self.build_issue_summary(detail)}",
-            "",
-            f"Önerilen eylem: {detail.get('action', 'Manuel kontrol önerilir.')}",
-        ]
-
-        if detail.get("reason"):
-            parts += ["", f"Gerekçe: {detail['reason']}"]
-
-        if detail.get("repair_description"):
-            parts += ["", f"Çözüm: {detail['repair_description']}"]
-
-        if detail.get("command"):
-            parts += ["", f"Komut (onay gerekir):\n$ {detail['command']}"]
-
-        if detail.get("requires_reboot"):
-            parts += ["", "Bu çözüm sistemin yeniden başlatılmasını gerektirir."]
-
-        for step in detail.get("manual_steps", []):
-            parts.append(f"• Elle yapılacak: {step}")
-
-        if detail.get("repair_error"):
-            parts += ["", f"Onarım bilgisi: {detail['repair_error']}"]
-
-        if detail.get("diagnostic_output"):
-            parts += ["", "Tanı çıktısı:", self.format_output(detail["diagnostic_output"])]
-
-        self.detail_box.setPlainText("\n".join(parts))
+        self.detail_box.setHtml(self.build_detail_html(detail))
 
     # ------------------------------------------------------------------
     # Bilgi tabanı
@@ -497,7 +764,7 @@ class AppWindow(QMainWindow):
 
         # Arama yapılırken bilgi tabanı sekmesini göster
         if text:
-            self.tabs.setCurrentWidget(self.knowledge_box)
+            self.tabs.setCurrentWidget(self.kb_page)
 
         for entry in self.knowledge_items:
             searchable = " ".join(str(v) for v in entry.values()).lower()
@@ -522,7 +789,7 @@ class AppWindow(QMainWindow):
                 "action": info["action"],
             }
 
-            item = QListWidgetItem(f"{problem} [{category}]")
+            item = QListWidgetItem(f"{problem}   ·   {category}")
             item.setData(Qt.UserRole, detail)
             self.knowledge_box.addItem(item)
 
@@ -545,7 +812,7 @@ class AppWindow(QMainWindow):
             )
             return
 
-        msg = "Bulduğum sorunlar:\n"
+        msg = "Bulunan sorunlar:\n"
         if reboot_needed:
             msg += "• Sistemin yeniden başlatılması gerekiyor\n"
         if actions:
@@ -591,11 +858,16 @@ class AppWindow(QMainWindow):
 
         self.scan_btn.setEnabled(False)
         self.bulk_repair_btn.setEnabled(False)
+        self.bulk_repair_btn.setText("Onarılıyor...")
+        self.progress.setValue(0)
+        self.set_progress_color(GREEN)
+        self.set_status("Onarım başlatılıyor...")
         self._rescan_after_repair = True
         self.repair_thread.start()
 
     def repair_progress_update(self, value, message):
         self.progress.setValue(value)
+        self.set_status(f"%{value} · {message}")
         self.log.append(f"[{value:03d}%] {message}")
 
     def bulk_repair_finished(self, data):
@@ -615,10 +887,12 @@ class AppWindow(QMainWindow):
         # onarımdan sonra otomatik yeniden tarama yapılır.
         text = (
             f"Başarılı: {successful}, Başarısız: {failed}\n\n"
-            "Doğrulama için onarımdan sonraki kayıtlar yeniden taranacak."
+            "Doğrulama için onarımdan sonra yeniden başlatma önerilir."
         )
 
         if failed:
+            self.set_progress_color(RED)
+            self.set_status(f"Onarım tamamlandı · {failed} komut başarısız.", RED)
             failures = "\n\n".join(
                 f"$ {e['command'][:100]}\n{(e.get('output') or '')[:300]}"
                 for e in results
@@ -631,6 +905,7 @@ class AppWindow(QMainWindow):
             box.setDetailedText(failures)
             box.exec_()
         else:
+            self.set_status("Onarım başarıyla tamamlandı.", GREEN)
             QMessageBox.information(self, "Tamamlandı", text)
 
         if data.get("reboot_needed") and not failed:
@@ -663,6 +938,7 @@ class AppWindow(QMainWindow):
         self.repair_thread = None
         self.repair_worker = None
         self.scan_btn.setEnabled(True)
+        self.bulk_repair_btn.setText("Tümünü Onar")
 
         # Aynı onarımların tekrar çalıştırılmaması için eski sonuçları temizle;
         # yeni tarama güncel durumu gösterecek.
@@ -676,6 +952,8 @@ class AppWindow(QMainWindow):
             QTimer.singleShot(500, self.start_diagnostic)
 
     def worker_error(self, message):
+        self.set_progress_color(RED)
+        self.set_status(f"Hata: {message}", RED)
         self.log.append(f"[HATA] {message}")
         QMessageBox.warning(self, "Hata", message)
 
