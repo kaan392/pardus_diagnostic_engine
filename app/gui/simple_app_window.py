@@ -1,5 +1,6 @@
 import json
 import os
+import time
 
 from PyQt5.QtCore import Qt, QThread, QTimer
 from PyQt5.QtWidgets import (
@@ -67,6 +68,8 @@ class AppWindow(QMainWindow):
         self.pending_actions = []
         self.pending_reboot = False
         self._rescan_after_repair = False
+        self._scan_since = None
+        self._repair_finished_at = None
         self._last_summary_text = ""
 
         self.repair_thread = None
@@ -252,8 +255,16 @@ class AppWindow(QMainWindow):
         self.issue_list.clear()
         self.log.append("Sistem taraması başlatılıyor...")
 
+        # Onarım sonrası doğrulama taramasında yalnızca onarımdan SONRAKİ
+        # kayıtlar taranır (aynı boot'un eski hata kayıtları tekrar görünmesin).
+        since = self._scan_since
+        self._scan_since = None
+
+        if since:
+            self.log.append(f"Doğrulama taraması: yalnızca {since} sonrası kayıtlar taranıyor.")
+
         self.diagnostic_thread = QThread()
-        self.diagnostic_worker = DiagnosticWorker()
+        self.diagnostic_worker = DiagnosticWorker(since=since)
         self.diagnostic_worker.moveToThread(self.diagnostic_thread)
 
         self.diagnostic_thread.started.connect(self.diagnostic_worker.run)
@@ -279,9 +290,21 @@ class AppWindow(QMainWindow):
         self.pending_actions, self.pending_reboot = collect_actionable(
             self.diagnostic_results
         )
-        self.bulk_repair_btn.setEnabled(
-            bool(self.pending_actions) or self.pending_reboot
-        )
+        has_repair = bool(self.pending_actions) or self.pending_reboot
+        self.bulk_repair_btn.setEnabled(has_repair)
+
+        if has_repair:
+            self.bulk_repair_btn.setToolTip("Bulunan sorunlar için otomatik onarım uygular.")
+        else:
+            self.bulk_repair_btn.setToolTip(
+                "Otomatik onarım gerektiren sorun yok: bulunan kayıtlar "
+                "yalnızca bilgilendirme amaçlı veya el ile inceleme gerektiriyor."
+            )
+            if self.diagnostic_results:
+                self.log.append(
+                    "Otomatik onarım gerektiren sorun bulunamadı; kayıtlar yalnızca "
+                    "bilgilendirme/inceleme amaçlı. Ayrıntılar için bir sonuca tıklayın."
+                )
 
         self.render_results()
 
@@ -314,9 +337,12 @@ class AppWindow(QMainWindow):
             action,
         )
 
+        unit = analysis.get("unit")
+
         detail = {
             "category": category.upper(),
             "problem": problem,
+            "unit": unit,
             "severity": severity,
             "confidence": confidence,
             "count": group.get("count", 1),
@@ -354,14 +380,15 @@ class AppWindow(QMainWindow):
             detail = self.build_result_detail(result)
             icon = self.severity_icon(detail["severity"])
 
-            lines.append(f"{icon} [{detail['category']}] {detail['problem']}")
+            title = detail["problem"] + (f" ({detail['unit']})" if detail.get("unit") else "")
+            lines.append(f"{icon} [{detail['category']}] {title}")
             lines.append(
                 f"   Seviye: {detail['severity']} | Güven: {detail['confidence']}%"
                 f" | Tekrar: {detail['count']}"
             )
             lines.append("")
 
-            item = QListWidgetItem(f"{icon} {detail['problem']}  |  {detail['severity']}")
+            item = QListWidgetItem(f"{icon} {title}  |  {detail['severity']}")
             item.setData(Qt.UserRole, detail)
             self.issue_list.addItem(item)
 
@@ -398,6 +425,9 @@ class AppWindow(QMainWindow):
             "",
             f"Seviye: {detail.get('severity', 'LOW')}",
         ]
+
+        if detail.get("unit"):
+            parts.append(f"Unit: {detail['unit']}")
 
         # Bilgi tabanı kayıtlarında güven skoru yoktur
         if detail.get("confidence") is not None:
@@ -570,6 +600,7 @@ class AppWindow(QMainWindow):
 
     def bulk_repair_finished(self, data):
         results = data.get("results", [])
+        self._repair_finished_at = time.strftime("%Y-%m-%d %H:%M:%S")
 
         for entry in results:
             first_line = (entry.get("output") or "").strip().splitlines()
@@ -584,7 +615,7 @@ class AppWindow(QMainWindow):
         # onarımdan sonra otomatik yeniden tarama yapılır.
         text = (
             f"Başarılı: {successful}, Başarısız: {failed}\n\n"
-            "Sorunun çözülüp çözülmediğini doğrulamak için sistem yeniden taranacak."
+            "Doğrulama için onarımdan sonraki kayıtlar yeniden taranacak."
         )
 
         if failed:
@@ -641,6 +672,7 @@ class AppWindow(QMainWindow):
 
         if self._rescan_after_repair:
             self._rescan_after_repair = False
+            self._scan_since = self._repair_finished_at
             QTimer.singleShot(500, self.start_diagnostic)
 
     def worker_error(self, message):

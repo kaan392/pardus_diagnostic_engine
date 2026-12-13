@@ -4,7 +4,7 @@
 Çalıştırma: `python3 -m app.main` (CLI) / `python3 -m app.gui_main` (arayüz)
 Test: `sudo apt install python3-pytest` sonra `pytest`
 Bilgi tabanı kontrolü: `python3 tools/validate_kb.py`
-
+Test için kasıtlı hata üretme: ` vlogger -p user.err -t apt "E: dpkg was interrupted, you must manually run 'dpkg --configure -a'" `
 ## Güvenlik
 - Log metninden gelen değerler (unit, paket, yol, cihaz) komuta girmeden katı beyaz listeyle doğrulanıyor
   (`${SERVICE}` vb. artık gerçekten dolduruluyor; geçersiz değer komuta ASLA yazılmıyor).

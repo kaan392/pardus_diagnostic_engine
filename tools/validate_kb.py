@@ -10,9 +10,11 @@ Hata (çıkış kodu 1):
   * aynı kategori içinde aynı pattern iki kez var (ikincisi hiç eşleşmez)
   * solution için repair fonksiyonu yok
 Uyarı:
-  * aynı pattern farklı kategorilerde (öncelik sırasıyla çözülür)
-  * aynı problem adı farklı kategorilerde
-  * çok kısa pattern (yanlış eşleşme riski)
+  * çok kısa pattern (yanlış eşleşme riski; tek kelimelik kısa pattern'ler
+    sınıflandırıcıda kelime sınırıyla eşleştiği için uyarı vermez)
+Bilgi (sorun değil, bilerek çözülmüş):
+  * aynı pattern farklı kategorilerde -> classifier.CATEGORY_PRIORITY sırasıyla kazanan seçilir
+  * aynı problem adı farklı kategorilerde -> (kategori, problem) çiftiyle ayrışır
 """
 import ast
 import json
@@ -21,6 +23,9 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app.analyzers.classifier import CATEGORY_PRIORITY  # noqa: E402
 KB = ROOT / "app" / "knowledge_base"
 REPAIR = ROOT / "app" / "repair"
 REQUIRED = ("id", "pattern", "problem", "severity", "solution")
@@ -36,7 +41,7 @@ def repair_functions(category):
 
 
 def main():
-    errors, warnings = [], []
+    errors, warnings, infos = [], [], []
     seen_ids = {}
     patterns = defaultdict(list)
     problems = defaultdict(set)
@@ -75,7 +80,7 @@ def main():
             pattern = (item.get("pattern") or "").lower()
             if pattern:
                 patterns[pattern].append((category, ident))
-                if len(pattern) < 5:
+                if len(pattern) < 5 and not (pattern.isalnum() and len(pattern) <= 6):
                     warnings.append(f"{ident}: pattern çok kısa: {pattern!r}")
 
             problems[item.get("problem")].add(category)
@@ -88,17 +93,23 @@ def main():
         if len(categories) < len(owners) and len(categories) == 1:
             errors.append(f"aynı kategoride tekrarlayan pattern {pattern!r}: {ids}")
         else:
-            warnings.append(f"pattern birden çok kategoride {pattern!r}: {ids}")
+            winner = min(
+                categories,
+                key=lambda c: CATEGORY_PRIORITY.index(c) if c in CATEGORY_PRIORITY else 99,
+            )
+            infos.append(f"pattern {pattern!r} birden çok kategoride ({ids}); kazanan: {winner}")
 
     for problem, categories in problems.items():
         if len(categories) > 1:
-            warnings.append(f"problem adı birden çok kategoride: {problem} -> {sorted(categories)}")
+            infos.append(f"problem adı birden çok kategoride: {problem} -> {sorted(categories)} (sorun değil)")
 
-    print(f"{total} aktif senaryo, {len(errors)} hata, {len(warnings)} uyarı")
+    print(f"{total} senaryo, {len(errors)} hata, {len(warnings)} uyarı, {len(infos)} bilgi")
     for line in errors:
         print("HATA :", line)
     for line in warnings:
         print("UYARI:", line)
+    for line in infos:
+        print("BİLGİ:", line)
 
     return 1 if errors else 0
 

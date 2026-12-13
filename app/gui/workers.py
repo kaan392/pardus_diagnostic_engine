@@ -10,10 +10,17 @@ class DiagnosticWorker(QObject):
     error_occurred = pyqtSignal(str)
     finished = pyqtSignal()
 
+    def __init__(self, since=None):
+        super().__init__()
+        self.since = since
+
     @pyqtSlot()
     def run(self):
         try:
-            data = run_diagnosis(progress=self.progress_changed.emit)
+            data = run_diagnosis(
+                progress=self.progress_changed.emit,
+                since=self.since
+            )
             self.result_ready.emit(data)
 
         except Exception as exc:

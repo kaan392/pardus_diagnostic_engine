@@ -129,9 +129,10 @@ def _failed_result(group, exc):
     }
 
 
-def run_diagnosis(progress=None, run_diagnostics=True, log_limit=100):
+def run_diagnosis(progress=None, run_diagnostics=True, log_limit=100, since=None):
     """
     Tam tarama. ``progress(yüzde, mesaj)`` verilirse ilerleme bildirilir.
+    ``since`` verilirse yalnızca o zamandan sonraki günlükler taranır.
     Dönüş: {"system", "hardware", "results"}
     Günlükler okunamazsa RuntimeError fırlatır.
     """
@@ -144,7 +145,7 @@ def run_diagnosis(progress=None, run_diagnostics=True, log_limit=100):
     hardware = collect_hardware_info()
 
     report(15, "Sistem günlükleri okunuyor...")
-    logs = collect_error_logs(limit=log_limit)
+    logs = collect_error_logs(limit=log_limit, since=since)
 
     if not logs.get("success"):
         raise RuntimeError(logs.get("error") or "Loglar alınamadı.")

@@ -19,7 +19,7 @@ def fake_diag(unit):
 
 
 def patch_all(monkeypatch):
-    monkeypatch.setattr(pipeline, "collect_error_logs", lambda limit=100: {"success": True, "error": None, "logs": BOOT})
+    monkeypatch.setattr(pipeline, "collect_error_logs", lambda limit=100, since=None: {"success": True, "error": None, "logs": BOOT})
     monkeypatch.setattr(pipeline, "get_service_diagnostics", fake_diag)
     monkeypatch.setattr(pipeline, "run_info_commands",
                         lambda cmds: [{"command": c, "returncode": 0, "output": "ok", "timed_out": False, "skipped": False} for c in cmds])
@@ -74,7 +74,7 @@ def test_one_group_crash_does_not_abort_scan(monkeypatch):
 
 
 def test_log_failure_raises(monkeypatch):
-    monkeypatch.setattr(pipeline, "collect_error_logs", lambda limit=100: {"success": False, "error": "yok", "logs": []})
+    monkeypatch.setattr(pipeline, "collect_error_logs", lambda limit=100, since=None: {"success": False, "error": "yok", "logs": []})
     try:
         pipeline.run_diagnosis()
     except RuntimeError as exc:
@@ -88,3 +88,29 @@ def test_rule_carries_category():
     assert rule["category"] == "kernel" and rule["action"] == "install_kernel_headers"
     rule = get_service_rule({"problem": "x", "category": "storage", "solution": "check_disk_usage"})
     assert (rule["category"], rule["action"]) == ("storage", "check_disk_usage")
+
+
+def test_since_is_passed_to_log_collector(monkeypatch):
+    seen = {}
+
+    def fake_collect(limit=100, since=None):
+        seen["since"] = since
+        return {"success": True, "error": None, "logs": []}
+
+    monkeypatch.setattr(pipeline, "collect_error_logs", fake_collect)
+    pipeline.run_diagnosis(since="2026-12-09 19:45:00")
+    assert seen["since"] == "2026-12-09 19:45:00"
+
+
+def test_journalctl_since_flag(monkeypatch):
+    from app.collectors import logs
+    calls = []
+
+    class R:
+        returncode, stdout, stderr = 0, "", ""
+
+    monkeypatch.setattr(logs.subprocess, "run", lambda cmd, **k: calls.append(cmd) or R())
+    logs.collect_error_logs(since="2026-12-09 19:45:00")
+    logs.collect_error_logs()
+    assert "--since" in calls[0] and "2026-12-09 19:45:00" in calls[0]
+    assert "--since" not in calls[1]
