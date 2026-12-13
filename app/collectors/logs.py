@@ -14,7 +14,8 @@ def _is_noise(line):
     return line.startswith("-- ") or line.startswith("Hint:")
 
 
-def collect_error_logs(limit=100):
+def collect_error_logs(limit=100, since=None):
+    """since: "YYYY-MM-DD HH:MM:SS" - verilirse yalnızca o andan sonraki kayıtlar alınır."""
     command = [
         "journalctl",
         "-p", "err",
@@ -23,6 +24,9 @@ def collect_error_logs(limit=100):
         "-o", "short",
         "-n", str(int(limit)),
     ]
+
+    if since:
+        command += ["--since", str(since)]
 
     try:
         result = subprocess.run(
